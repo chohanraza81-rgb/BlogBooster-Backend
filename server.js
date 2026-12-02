@@ -1,8 +1,24 @@
 // ============================================================
-// BlogBooster API — Main Server (Final)
-// Layers: rateLimit → cache → hybrid AI → circuit breaker → fair-use
+// BlogBooster API — Main Server (FINAL COMPLETE)
 // ============================================================
+// Stack:
+//   - Express (routes + middleware)
+//   - Supabase (Auth + DB, JWT verification)
+//   - Gemini Flash/Pro (AI, hybrid routing)
+//   - DataForSEO (keywords, SERP, crawl — cached)
+//   - Lemon Squeezy (checkout + webhook signature verify)
+//   - Resend (transactional email + retention)
+//
+// Layers:
+//   1. Rate limiting (silent per-user, Pro gets delay not error)
+//   2. Caching (30d keywords, 7d competitor, 24h scans)
+//   3. Hybrid Gemini (Flash for bulk, Pro for premium analyses)
+//   4. Cost circuit breaker (silent 12s delay above $12/mo)
+//   5. Fair use policy (ToS legal safety net)
+// ============================================================
+
 require('dotenv').config();
+
 const express = require('express');
 const cors = require('cors');
 const helmet = require('helmet');
@@ -22,10 +38,15 @@ const REQUIRED_ENV = [
   'DATAFORSEO_LOGIN',
   'DATAFORSEO_PASSWORD',
   'LEMON_WEBHOOK_SECRET',
+  'LEMON_STORE_ID',
+  'LEMON_PRO_VARIANT_ID',
 ];
-const missing = REQUIRED_ENV.filter(k => !process.env[k]);
+
+const missing = REQUIRED_ENV.filter((k) => !process.env[k]);
 if (missing.length) {
-  console.error('❌ Missing required env vars:', missing.join(', '));
+  console.error('❌ Missing required env vars:');
+  missing.forEach((k) => console.error(`   - ${k}`));
+  console.error('   Add these in Railway → Variables, then redeploy.');
   process.exit(1);
 }
 
@@ -35,52 +56,60 @@ const app = express();
 app.set('trust proxy', 1);
 
 // ─── Security headers ───────────────────────────────────────
-app.use(helmet({
-  crossOriginResourcePolicy: { policy: 'cross-origin' },
-}));
+app.use(
+  helmet({
+    crossOriginResourcePolicy: { policy: 'cross-origin' },
+    contentSecurityPolicy: false, // Frontend handles its own CSP
+  })
+);
 
 // ─── CORS ───────────────────────────────────────────────────
 const allowedOrigins = (process.env.FRONTEND_URL || '')
   .split(',')
-  .map(s => s.trim())
+  .map((s) => s.trim())
   .filter(Boolean);
 
-app.use(cors({
-  origin: (origin, callback) => {
-    // Allow server-to-server (no origin) and allowed list
-    if (!origin) return callback(null, true);
-    if (allowedOrigins.length === 0 || allowedOrigins.includes(origin)) {
-      return callback(null, true);
-    }
-    return callback(new Error(`CORS blocked for origin: ${origin}`));
-  },
-  credentials: true,
-  methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization'],
-}));
+app.use(
+  cors({
+    origin: (origin, callback) => {
+      // Allow server-to-server (no origin) and listed origins
+      if (!origin) return callback(null, true);
+      if (allowedOrigins.length === 0 || allowedOrigins.includes(origin)) {
+        return callback(null, true);
+      }
+      return callback(new Error(`CORS blocked for origin: ${origin}`));
+    },
+    credentials: true,
+    methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization'],
+  })
+);
 
 // ============================================================
 // ⚠️ CRITICAL ORDER:
-// 1. Webhook route with RAW body FIRST (before express.json)
-// 2. Global JSON parser AFTER
+//   1. Lemon webhook with RAW body FIRST (before express.json)
+//   2. Global JSON parser AFTER
+//   3. All other routes after JSON parser
 // ============================================================
 
-// ─── Lemon Squeezy webhook (RAW body required for HMAC) ─────
+// ─── Lemon webhook (RAW body required for HMAC verification) ─
 app.use('/api/lemon', require('./routes/webhook'));
 
-// ─── Global JSON parser (for all other routes) ──────────────
+// ─── Global JSON parser ─────────────────────────────────────
 app.use(express.json({ limit: '2mb' }));
 
 // ─── Global IP rate limiter (outer shield) ──────────────────
-app.use(rateLimit({
-  windowMs: 60 * 1000,
-  max: 60,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { error: 'Too many requests. Slow down.' },
-}));
+app.use(
+  rateLimit({
+    windowMs: 60 * 1000,
+    max: 60,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'Too many requests. Please slow down.' },
+  })
+);
 
-// ─── Health check (no auth, no rate-limit layer) ────────────
+// ─── Health check ───────────────────────────────────────────
 app.get('/api/health', (req, res) => {
   res.json({
     status: 'ok',
@@ -91,7 +120,7 @@ app.get('/api/health', (req, res) => {
   });
 });
 
-// ─── Feature routes (all verify JWT + layers internally) ────
+// ─── Feature routes ─────────────────────────────────────────
 app.use('/api/adsense',       require('./routes/adsense'));
 app.use('/api/article',       require('./routes/article'));
 app.use('/api/keywords',      require('./routes/keywords'));
@@ -101,10 +130,18 @@ app.use('/api/repurpose',     require('./routes/repurpose'));
 app.use('/api/monetization',  require('./routes/monetization'));
 app.use('/api/dashboard',     require('./routes/dashboard'));
 app.use('/api/user',          require('./routes/user'));
+app.use('/api/chat',          require('./routes/chat'));
+
+// ─── Lemon checkout (JSON route, mounted after express.json) ─
+app.use('/api/lemon', require('./routes/checkout'));
 
 // ─── 404 handler ────────────────────────────────────────────
 app.use((req, res) => {
-  res.status(404).json({ error: 'Route not found', path: req.originalUrl });
+  res.status(404).json({
+    error: 'Route not found',
+    path: req.originalUrl,
+    method: req.method,
+  });
 });
 
 // ─── Central error handler ──────────────────────────────────
@@ -115,6 +152,7 @@ app.use((err, req, res, next) => {
     path: req.originalUrl,
     method: req.method,
     userId: req.profile?.id,
+    stack: process.env.NODE_ENV !== 'production' ? err.stack : undefined,
   });
 
   // Known error shapes
@@ -130,11 +168,15 @@ app.use((err, req, res, next) => {
   if (err.code === '22P02' || err.name === 'CastError') {
     return res.status(400).json({ error: 'Invalid request parameters' });
   }
+  if (err.message?.includes('CORS blocked')) {
+    return res.status(403).json({ error: 'Origin not allowed' });
+  }
 
   res.status(err.status || 500).json({
-    error: process.env.NODE_ENV === 'production'
-      ? 'Something went wrong'
-      : err.message,
+    error:
+      process.env.NODE_ENV === 'production'
+        ? 'Something went wrong'
+        : err.message,
     code: err.code,
   });
 });
@@ -196,9 +238,11 @@ cron.schedule('0 9 * * 1', async () => {
         .select('month, is_completed')
         .eq('project_id', project.id);
 
-      const tasksDone = (tasks || []).filter(t => t.is_completed).length;
+      const tasksDone = (tasks || []).filter((t) => t.is_completed).length;
       const tasksTotal = (tasks || []).length || 1;
-      const currentMonth = Math.max(1, ...(tasks || []).map(t => t.month));
+      const currentMonth = tasks?.length
+        ? Math.max(1, ...(tasks || []).map((t) => t.month))
+        : 1;
 
       const result = await email.send({
         to: p.email,
@@ -209,7 +253,10 @@ cron.schedule('0 9 * * 1', async () => {
           month: currentMonth,
           tasksDone,
           tasksTotal,
-          creditsLeft: p.plan === 'pro' ? 'unlimited' : Math.max(0, 3 - (p.credits_used || 0)),
+          creditsLeft:
+            p.plan === 'pro'
+              ? 'unlimited'
+              : Math.max(0, 3 - (p.credits_used || 0)),
           ctaUrl: `${process.env.FRONTEND_URL}/dashboard`,
         }),
         userId: p.id,
@@ -233,7 +280,10 @@ cron.schedule('0 9 * * 1', async () => {
 // 5. Churn-risk email — daily 10am
 cron.schedule('0 10 * * *', async () => {
   try {
-    const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
+    const sevenDaysAgo = new Date(
+      Date.now() - 7 * 24 * 60 * 60 * 1000
+    ).toISOString();
+
     const { data: profiles } = await supabaseAdmin
       .from('profiles')
       .select('id, email, full_name, last_weekly_email_at')
@@ -242,7 +292,7 @@ cron.schedule('0 10 * * *', async () => {
 
     let sent = 0;
     for (const p of profiles || []) {
-      // Skip if we already sent a churn email in the last 7 days
+      // Skip if a churn email was sent in the last 7 days
       const { data: recent } = await supabaseAdmin
         .from('email_logs')
         .select('id')
@@ -284,21 +334,46 @@ cron.schedule('0 10 * * *', async () => {
 const PORT = parseInt(process.env.PORT, 10) || 5000;
 
 const server = app.listen(PORT, () => {
-  console.log(`✅ BlogBooster API running on port ${PORT}`);
-  console.log(`   ENV: ${process.env.NODE_ENV || 'development'}`);
-  console.log(`   CORS origins: ${allowedOrigins.join(', ') || '(all)'}`);
-  console.log(`   Layers: rateLimit ✓ cache ✓ hybrid-AI ✓ circuitBreaker ✓ fairUse ✓`);
-  console.log(`   Cron: buckets/hour ✓ cache/day ✓ costs/month ✓ emails/week ✓ churn/day ✓`);
+  console.log('');
+  console.log('✅ BlogBooster API running');
+  console.log(`   Port:        ${PORT}`);
+  console.log(`   Env:         ${process.env.NODE_ENV || 'development'}`);
+  console.log(`   CORS:        ${allowedOrigins.join(', ') || '(all)'}`);
+  console.log(`   Cost cap:    $${process.env.USER_MONTHLY_COST_CAP || 12}/user/month`);
+  console.log('');
+  console.log('   Layers active:');
+  console.log('     ✓ Rate limiting (silent per-user)');
+  console.log('     ✓ Caching (30d kw, 7d comp, 24h scan)');
+  console.log('     ✓ Hybrid AI (Flash + Pro routing)');
+  console.log('     ✓ Cost circuit breaker (silent delay)');
+  console.log('     ✓ Fair use policy (ToS backed)');
+  console.log('');
+  console.log('   Cron jobs:');
+  console.log('     ✓ Hourly: rate-limit bucket cleanup');
+  console.log('     ✓ Daily 3am: cache cleanup');
+  console.log('     ✓ 1st of month 00:05: cost counter reset');
+  console.log('     ✓ Monday 9am: weekly progress emails');
+  console.log('     ✓ Daily 10am: churn-risk emails');
+  console.log('');
 });
 
 // ─── Graceful shutdown (Railway sends SIGTERM) ──────────────
 process.on('SIGTERM', () => {
-  console.log('[shutdown] SIGTERM received — closing server');
+  console.log('[shutdown] SIGTERM received — closing server gracefully');
   server.close(() => {
     console.log('[shutdown] server closed');
     process.exit(0);
   });
-  setTimeout(() => process.exit(1), 10000);
+  // Force exit after 10s if connections don't close
+  setTimeout(() => {
+    console.error('[shutdown] forcing exit after timeout');
+    process.exit(1);
+  }, 10000);
+});
+
+process.on('SIGINT', () => {
+  console.log('[shutdown] SIGINT received');
+  server.close(() => process.exit(0));
 });
 
 process.on('unhandledRejection', (reason) => {
@@ -307,6 +382,10 @@ process.on('unhandledRejection', (reason) => {
 
 process.on('uncaughtException', (err) => {
   console.error('[uncaughtException]', err);
+  // In production, let the process restart via Railway
+  if (process.env.NODE_ENV === 'production') {
+    setTimeout(() => process.exit(1), 1000);
+  }
 });
 
 module.exports = app;
