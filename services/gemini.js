@@ -1,5 +1,12 @@
+// ══════════════════════════════════════════════════════════════
+// Gemini + Imagen Service
+// All AI prompts live here (NEVER in frontend).
+// - Flash for bulk, Pro for analysis (hybrid routing)
+// - Imagen 3 for Pinterest images
+// ══════════════════════════════════════════════════════════════
 const { GoogleGenerativeAI } = require('@google/generative-ai');
-const { MODEL_ROUTING, COST_PER_CALL } = require('../config/constants');
+const axios = require('axios');
+const { MODEL_ROUTING, COST_PER_CALL, PINTEREST } = require('../config/constants');
 
 if (!process.env.GEMINI_API_KEY) throw new Error('Missing GEMINI_API_KEY');
 
@@ -10,7 +17,7 @@ const MODELS = {
   pro:   process.env.GEMINI_MODEL_PRO   || 'gemini-2.5-pro',
 };
 
-// Layer 3: route by tool → automatic Flash vs Pro
+// ─── Model & cost selection ────────────────────────────────
 function pickModel(toolName) {
   return MODEL_ROUTING[toolName] || 'flash';
 }
@@ -20,6 +27,7 @@ function estimateCost(toolName) {
   return COST_PER_CALL[toolName]?.[tier] ?? 0.002;
 }
 
+// ─── Text generation (JSON) ─────────────────────────────────
 async function generateJSON(prompt, toolName, { temperature = 0.5 } = {}) {
   const tier = pickModel(toolName);
   const model = genAI.getGenerativeModel({
@@ -28,14 +36,16 @@ async function generateJSON(prompt, toolName, { temperature = 0.5 } = {}) {
   });
   const result = await model.generateContent(prompt);
   const raw = result.response.text();
-  try { return JSON.parse(raw); }
-  catch {
+  try {
+    return JSON.parse(raw);
+  } catch {
     const m = raw.match(/[\[{][\s\S]*[\]}]/);
     if (m) return JSON.parse(m[0]);
     throw new Error('Gemini returned invalid JSON');
   }
 }
 
+// ─── Text generation (plain) ────────────────────────────────
 async function generateText(prompt, toolName, { temperature = 0.7 } = {}) {
   const tier = pickModel(toolName);
   const model = genAI.getGenerativeModel({
@@ -46,16 +56,74 @@ async function generateText(prompt, toolName, { temperature = 0.7 } = {}) {
   return result.response.text();
 }
 
-// Sanitize untrusted input before embedding in prompt
+// ─── Image generation (Imagen 3) ────────────────────────────
+/**
+ * Generate images via Google Imagen 3 REST API.
+ * Returns array of { prompt, base64, mimeType, error? }.
+ *
+ * @param {string[]} prompts - List of visual prompts
+ * @param {object} opts      - { model, aspectRatio, sampleCount }
+ */
+async function generateImages(prompts, {
+  model = PINTEREST.IMAGE_MODEL,
+  aspectRatio = PINTEREST.IMAGE_ASPECT_RATIO,
+  sampleCount = 1,
+} = {}) {
+  if (!Array.isArray(prompts) || prompts.length === 0) {
+    throw new Error('prompts array required');
+  }
+
+  const results = [];
+
+  for (const prompt of prompts) {
+    try {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:predict?key=${process.env.GEMINI_API_KEY}`;
+      const { data } = await axios.post(
+        url,
+        {
+          instances: [{ prompt }],
+          parameters: {
+            sampleCount,
+            aspectRatio,
+            personGeneration: 'allow_adult',
+          },
+        },
+        { timeout: 120000 }
+      );
+
+      const predictions = data?.predictions || [];
+      if (predictions.length === 0) {
+        results.push({ prompt, base64: null, error: 'No image returned' });
+        continue;
+      }
+
+      results.push({
+        prompt,
+        base64: predictions[0].bytesBase64Encoded,
+        mimeType: predictions[0].mimeType || 'image/png',
+      });
+    } catch (err) {
+      console.error('[imagen] failed:', err.response?.data || err.message);
+      results.push({ prompt, base64: null, error: err.message });
+    }
+  }
+
+  return results;
+}
+
+// ─── Sanitize untrusted user input ──────────────────────────
 function sanitize(text, maxLen = 2000) {
   if (!text) return '';
   return String(text)
     .replace(/[\u0000-\u001F\u007F]/g, ' ')
     .replace(/```/g, "'''")
-    .slice(0, maxLen).trim();
+    .slice(0, maxLen)
+    .trim();
 }
 
-// ─── All prompts live here, never in frontend ───────────────
+// ══════════════════════════════════════════════════════════════
+// PROMPT TEMPLATES — all prompts live here, NEVER in frontend
+// ══════════════════════════════════════════════════════════════
 const GUARD = `You are BlogBooster, a senior SEO consultant for beginner bloggers.
 Return ONLY the requested JSON/text. No markdown fences, no commentary.`;
 
@@ -122,9 +190,42 @@ Question: ${question}`,
 Given seed "${seed}" (${country}), suggest 10 realistic long-tail keyword opportunities
 for a brand-new blog. Focus on low competition, clear intent.
 Return JSON: [{keyword, intent, whyItFitsNewBlog}]`,
+
+  // ─── NEW: Pinterest Kit copy ─────────────────────────────
+  pinterest_kit: ({ articleTitle, niche, isAffiliate }) => `${GUARD}
+You are a Pinterest marketing expert. Create a complete Pinterest publishing kit.
+
+Article: "${articleTitle}"
+Niche: ${niche}
+${isAffiliate ? 'This is an affiliate/paid promotion.' : ''}
+
+Return JSON only:
+{
+  "pin_titles": ["<100-char option 1>", "<option 2>", "<option 3>"],
+  "description": "<800-char SEO description with 2-3 relevant keywords naturally integrated>",
+  "boards": ["<board 1>", "<board 2>", "<board 3>", "<board 4>"],
+  "best_time": "<e.g. 'Tue & Thu, 8-11 PM US Eastern'>",
+  "affiliate_disclosure": ${isAffiliate ? '"#ad #affiliate"' : '""'},
+  "image_prompts": [
+    "<visual prompt 1: vertical 2:3, bold headline text overlay with article topic, bright high-contrast colors, lifestyle/product photography, no faces>",
+    "<visual prompt 2: different angle/style, same constraints>",
+    "<visual prompt 3: another variation, same constraints>"
+  ]
+}
+
+Rules:
+- pin_titles: max 100 chars, SEO-optimized, include numbers or power words
+- description: 500-800 chars, natural keywords, no hashtag spam
+- image_prompts: each must specify "2:3 vertical aspect ratio", text overlay with article topic, bright colors, no faces`,
 };
 
+// ─── Exports ───────────────────────────────────────────────
 module.exports = {
-  generateJSON, generateText, sanitize, PROMPTS,
-  pickModel, estimateCost,
+  generateJSON,
+  generateText,
+  generateImages,   // NEW
+  sanitize,
+  PROMPTS,
+  pickModel,
+  estimateCost,
 };
