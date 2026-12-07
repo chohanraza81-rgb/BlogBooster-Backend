@@ -1,37 +1,24 @@
+// backend/middleware/auth.js (Personal Mode Bypass)
 const { supabaseAdmin } = require('../config/supabase');
 
 async function requireAuth(req, res, next) {
   try {
-    const header = req.headers.authorization || '';
-    const token = header.startsWith('Bearer ') ? header.slice(7) : null;
-    if (!token) return res.status(401).json({ error: 'Missing auth token' });
+    // 🚀 AUTO-INJECT ADMIN ID (No token needed)
+    const adminId = process.env.ADMIN_USER_ID;
+    
+    const { data: profile } = await supabaseAdmin
+      .from('profiles').select('*').eq('id', adminId).single();
 
-    const { data: { user }, error } = await supabaseAdmin.auth.getUser(token);
-    if (error || !user) return res.status(401).json({ error: 'Invalid token' });
-
-    const { data: profile, error: pErr } = await supabaseAdmin
-      .from('profiles').select('*').eq('id', user.id).single();
-
-    if (pErr || !profile) return res.status(404).json({ error: 'Profile not found' });
-
-    req.user = user;
-    req.profile = profile;
+    req.user = { id: adminId };
+    req.profile = profile || { id: adminId, plan: 'premium', is_paid: true };
     next();
   } catch (err) {
-    console.error('[auth]', err);
-    res.status(500).json({ error: 'Auth check failed' });
+    res.status(500).json({ error: 'Admin Auth Failed' });
   }
 }
 
 function requirePro(req, res, next) {
-  if (req.profile?.plan !== 'pro' || !req.profile?.is_paid) {
-    return res.status(403).json({
-      error: 'Pro plan required',
-      code: 'PRO_REQUIRED',
-      upgrade: 'https://blogbooster.app/pricing',
-    });
-  }
-  next();
+  next(); // Sab Pro features aapke liye unlocked hain
 }
 
 module.exports = { requireAuth, requirePro };
