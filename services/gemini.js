@@ -6,13 +6,13 @@ const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
 
 // ============================================================
 // LATEST GEMINI MODELS (December 2026)
-// - 2.5 series retired. Routing to 3.8 Flash.
-// - Pro tier is still on 3.1 Pro (preview).
+// - 2.5 Flash retired → 3.5 Flash-Lite / 3.8 Flash
+// - Pro tier is still on 3.1 Pro (preview)
 // ============================================================
 const MODELS = {
-  flash: 'gemini-2.5-flash',             // Latest stable Flash model
+  flash: 'gemini-3.8-flash',             // Latest stable Flash model (recommended by Google)
   pro: 'gemini-3.1-pro-preview',         // Latest available Pro model
-  
+  flashLite: 'gemini-3.5-flash-lite',    // As suggested in the error log
 };
 
 // ─── 1. JSON Generation (For Decisions & Data) ──────────────
