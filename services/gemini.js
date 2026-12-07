@@ -10,8 +10,9 @@ const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
 // - Pro tier is still on 3.1 Pro (preview).
 // ============================================================
 const MODELS = {
-  flash: 'gemini-3.5-flash',             // Latest stable Flash model
+  flash: 'gemini-2.5-flash',             // Latest stable Flash model
   pro: 'gemini-3.1-pro-preview',         // Latest available Pro model
+  
 };
 
 // ─── 1. JSON Generation (For Decisions & Data) ──────────────
