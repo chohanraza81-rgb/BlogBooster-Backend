@@ -1,10 +1,25 @@
 // ============================================================
-// BlogBooster API — Main Server (FINAL + Pinterest)
+// BlogBooster API — Main Server (FINAL — Phase A1)
 // ============================================================
+// Stack:
+//   - Express (routes + middleware)
+//   - Supabase (Auth + DB, JWT verification)
+//   - Gemini Flash/Pro (AI, hybrid routing)
+//   - Imagen 3 (Pinterest images)
+//   - DataForSEO (keywords, SERP, crawl — cached)
+//   - Lemon Squeezy (checkout + webhook signature verify)
+//   - Resend (transactional email + retention)
+//
+// Auto Worker System:
+//   - Job queue (content_queue table)
+//   - Opportunity Engine (runs 2am daily)
+//   - Poll queue every minute
+//   - Concurrency: 3 jobs in parallel
+//
 // Layers:
 //   1. Rate limiting (silent per-user)
 //   2. Caching (30d keywords, 7d competitor, 24h scans)
-//   3. Hybrid Gemini (Flash bulk / Pro analysis / Imagen images)
+//   3. Hybrid Gemini (Flash bulk / Pro analysis / Imagen)
 //   4. Cost circuit breaker ($12 cap → silent 12s delay)
 //   5. Fair use policy (ToS legal safety net)
 // ============================================================
@@ -20,6 +35,7 @@ const { supabaseAdmin } = require('./config/supabase');
 const { cleanupOldBuckets } = require('./middleware/rateLimiter');
 const cache = require('./services/cache');
 const email = require('./services/email');
+const { startWorkers } = require('./workers');
 
 // ─── Validate required env vars at boot ─────────────────────
 const REQUIRED_ENV = [
@@ -63,6 +79,7 @@ const allowedOrigins = (process.env.FRONTEND_URL || '')
 app.use(
   cors({
     origin: (origin, callback) => {
+      // Allow server-to-server (no origin) and listed origins
       if (!origin) return callback(null, true);
       if (allowedOrigins.length === 0 || allowedOrigins.includes(origin)) {
         return callback(null, true);
@@ -104,22 +121,30 @@ app.get('/api/health', (req, res) => {
   res.json({
     status: 'ok',
     service: 'blogbooster-api',
-    version: '1.0.0',
+    version: '1.1.0',
+    phase: 'A1',
     env: process.env.NODE_ENV || 'development',
     time: new Date().toISOString(),
     routes: {
-      user:          '/api/user/profile',
-      dashboard:     '/api/dashboard/stats',
-      adsense:       '/api/adsense/scan',
-      article:       '/api/article/write',
-      keywords:      '/api/keywords/find',
-      competitor:    '/api/competitor/analyze',
-      roadmap:       '/api/roadmap/generate',
-      repurpose:     '/api/repurpose/generate',
-      monetization:  '/api/monetization/generate',
-      pinterest:     '/api/pinterest/generate',   // NEW
-      chat:          '/api/chat',
-      checkout:      '/api/lemon/checkout',
+      user:           '/api/user/profile',
+      dashboard:      '/api/dashboard/stats',
+      adsense:        '/api/adsense/scan',
+      article:        '/api/article/write',
+      keywords:       '/api/keywords/find',
+      competitor:     '/api/competitor/analyze',
+      roadmap:        '/api/roadmap/generate',
+      repurpose:      '/api/repurpose/generate',
+      monetization:   '/api/monetization/generate',
+      pinterest:      '/api/pinterest/generate',
+      opportunities:  '/api/opportunities',
+      chat:           '/api/chat',
+      checkout:       '/api/lemon/checkout',
+    },
+    workers: {
+      status: 'active',
+      opportunity_engine: 'daily 2am',
+      queue_poll: 'every minute',
+      concurrency: 3,
     },
   });
 });
@@ -135,7 +160,10 @@ app.use('/api/monetization',  require('./routes/monetization'));
 app.use('/api/dashboard',     require('./routes/dashboard'));
 app.use('/api/user',          require('./routes/user'));
 app.use('/api/chat',          require('./routes/chat'));
-app.use('/api/pinterest',     require('./routes/pinterest'));   // NEW
+app.use('/api/pinterest',     require('./routes/pinterest'));
+
+// ─── Auto Worker routes (Phase A1) ──────────────────────────
+app.use('/api/opportunities', require('./routes/opportunities'));
 
 // ─── Lemon checkout (JSON route, AFTER express.json) ────────
 app.use('/api/lemon', require('./routes/checkout'));
@@ -160,6 +188,7 @@ app.use((err, req, res, next) => {
     stack: process.env.NODE_ENV !== 'production' ? err.stack : undefined,
   });
 
+  // Known error codes
   if (err.code === 'OUT_OF_CREDITS')
     return res.status(402).json({ error: err.message, code: 'OUT_OF_CREDITS' });
   if (err.code === 'PRO_REQUIRED')
@@ -181,7 +210,7 @@ app.use((err, req, res, next) => {
 });
 
 // ============================================================
-// CRON JOBS
+// CRON JOBS (System-level — separate from worker crons)
 // ============================================================
 
 // 1. Cleanup stale rate-limit buckets — hourly
@@ -291,6 +320,7 @@ cron.schedule('0 10 * * *', async () => {
 
     let sent = 0;
     for (const p of profiles || []) {
+      // Skip if churn email sent in last 7 days
       const { data: recent } = await supabaseAdmin
         .from('email_logs')
         .select('id')
@@ -333,7 +363,9 @@ const PORT = parseInt(process.env.PORT, 10) || 5000;
 
 const server = app.listen(PORT, () => {
   console.log('');
-  console.log('✅ BlogBooster API running');
+  console.log('╔══════════════════════════════════════════════════╗');
+  console.log('║  ✅ BlogBooster API — Phase A1 (Auto Workers)    ║');
+  console.log('╚══════════════════════════════════════════════════╝');
   console.log(`   Port:        ${PORT}`);
   console.log(`   Env:         ${process.env.NODE_ENV || 'development'}`);
   console.log(`   CORS:        ${allowedOrigins.join(', ') || '(all)'}`);
@@ -346,20 +378,18 @@ const server = app.listen(PORT, () => {
   console.log('     ✓ Cost circuit breaker (silent delay)');
   console.log('     ✓ Fair use policy (ToS backed)');
   console.log('');
-  console.log('   Routes: 13 mounted');
+  console.log('   Routes: 14 mounted');
   console.log('     • /api/user, /api/dashboard, /api/adsense');
   console.log('     • /api/article, /api/keywords, /api/competitor');
   console.log('     • /api/roadmap, /api/repurpose, /api/monetization');
-  console.log('     • /api/pinterest ← NEW');
-  console.log('     • /api/chat, /api/lemon (webhook+checkout)');
+  console.log('     • /api/pinterest, /api/chat');
+  console.log('     • /api/opportunities ← NEW (Phase A1)');
+  console.log('     • /api/lemon (webhook + checkout)');
   console.log('');
-  console.log('   Cron jobs:');
-  console.log('     ✓ Hourly: rate-limit bucket cleanup');
-  console.log('     ✓ Daily 3am: cache cleanup');
-  console.log('     ✓ 1st of month 00:05: cost counter reset');
-  console.log('     ✓ Monday 9am: weekly progress emails');
-  console.log('     ✓ Daily 10am: churn-risk emails');
-  console.log('');
+
+  // ─── Start auto worker system ─────────────────────────────
+  // This registers worker crons (queue poll + nightly jobs)
+  startWorkers();
 });
 
 // ─── Graceful shutdown (Railway sends SIGTERM) ──────────────
