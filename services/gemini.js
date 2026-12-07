@@ -4,39 +4,65 @@ const axios = require('axios');
 
 const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
 
+// ============================================================
+// LATEST GEMINI MODELS (December 2026)
+// - 2.5 series retired. Routing to 3.8 Flash.
+// - Pro tier is still on 3.1 Pro (preview).
+// ============================================================
 const MODELS = {
-  flash: 'gemini-2.5-flash',
-  pro: 'gemini-2.5-pro',
+  flash: 'gemini-3.8-flash',             // Latest stable Flash model
+  pro: 'gemini-3.1-pro-preview',         // Latest available Pro model
 };
 
 // ─── 1. JSON Generation (For Decisions & Data) ──────────────
 async function generateJSON(prompt, modelType = 'pro', temperature = 0.6) {
-  const model = genAI.getGenerativeModel({
-    model: MODELS[modelType],
-    generationConfig: { temperature, responseMimeType: 'application/json' },
-  });
-  const result = await model.generateContent(prompt);
-  const raw = result.response.text();
+  const primaryModel = MODELS[modelType] || MODELS.flash;
+  
   try {
-    return JSON.parse(raw);
-  } catch {
-    const m = raw.match(/[\[{][\s\S]*[\]}]/);
-    if (m) return JSON.parse(m[0]);
-    throw new Error('Gemini returned invalid JSON');
+    const model = genAI.getGenerativeModel({
+      model: primaryModel,
+      generationConfig: { temperature, responseMimeType: 'application/json' },
+    });
+    const result = await model.generateContent(prompt);
+    const raw = result.response.text();
+    try {
+      return JSON.parse(raw);
+    } catch {
+      const m = raw.match(/[\[{][\s\S]*[\]}]/);
+      if (m) return JSON.parse(m[0]);
+      throw new Error('Gemini returned invalid JSON');
+    }
+  } catch (err) {
+    // Fallback: Agar Pro fail ho jaye, toh Flash try karein
+    if (modelType === 'pro') {
+      console.warn(`⚠️ Pro model (${primaryModel}) failed. Falling back to Flash...`);
+      return generateJSON(prompt, 'flash', temperature);
+    }
+    throw err;
   }
 }
 
 // ─── 2. Text Generation (For Long Content) ──────────────────
 async function generateText(prompt, modelType = 'pro', temperature = 0.7) {
-  const model = genAI.getGenerativeModel({
-    model: MODELS[modelType],
-    generationConfig: { temperature, responseMimeType: 'text/plain' },
-  });
-  const result = await model.generateContent(prompt);
-  return result.response.text();
+  const primaryModel = MODELS[modelType] || MODELS.flash;
+  
+  try {
+    const model = genAI.getGenerativeModel({
+      model: primaryModel,
+      generationConfig: { temperature, responseMimeType: 'text/plain' },
+    });
+    const result = await model.generateContent(prompt);
+    return result.response.text();
+  } catch (err) {
+    if (modelType === 'pro') {
+      console.warn(`⚠️ Pro model (${primaryModel}) failed. Falling back to Flash...`);
+      return generateText(prompt, 'flash', temperature);
+    }
+    throw err;
+  }
 }
 
-// ─── 3. Image Generation (For Pinterest & Articles) ─────────
+// ─── 3. Image Generation (Imagen 3 for Pinterest) ───────────
 async function generateImages(prompts) {
   const results = [];
   for (const prompt of prompts) {
@@ -44,7 +70,7 @@ async function generateImages(prompts) {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/imagen-3.0-generate-002:predict?key=${process.env.GEMINI_API_KEY}`;
       const { data } = await axios.post(url, {
         instances: [{ prompt }],
-        parameters: { sampleCount: 1, aspectRatio: '2:3' }, // Pinterest standard
+        parameters: { sampleCount: 1, aspectRatio: '2:3' },
       }, { timeout: 60000 });
 
       if (data?.predictions?.[0]?.bytesBase64Encoded) {
@@ -57,7 +83,7 @@ async function generateImages(prompts) {
   return results;
 }
 
-// ─── 4. Master Prompts (No Limits, Pure Results) ────────────
+// ─── 4. Master Prompts ──────────────────────────────────────
 const PROMPTS = {
   opportunity: (niche, keywords) => `
     You are a Senior SEO Strategist. Analyze these keywords for a new ${niche} blog.
