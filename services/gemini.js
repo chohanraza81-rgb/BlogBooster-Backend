@@ -1,14 +1,16 @@
+// backend/services/gemini.js
 const { GoogleGenerativeAI } = require('@google/generative-ai');
 const axios = require('axios');
 
 const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
+
 const MODELS = {
   flash: 'gemini-2.5-flash',
   pro: 'gemini-2.5-pro',
 };
 
-// ─── AI Text Generation (JSON) ──────────────────────────────
-async function generateJSON(prompt, modelType = 'flash', temperature = 0.5) {
+// ─── 1. JSON Generation (For Decisions & Data) ──────────────
+async function generateJSON(prompt, modelType = 'pro', temperature = 0.6) {
   const model = genAI.getGenerativeModel({
     model: MODELS[modelType],
     generationConfig: { temperature, responseMimeType: 'application/json' },
@@ -24,7 +26,17 @@ async function generateJSON(prompt, modelType = 'flash', temperature = 0.5) {
   }
 }
 
-// ─── AI Image Generation (Imagen 3 for Pinterest) ───────────
+// ─── 2. Text Generation (For Long Content) ──────────────────
+async function generateText(prompt, modelType = 'pro', temperature = 0.7) {
+  const model = genAI.getGenerativeModel({
+    model: MODELS[modelType],
+    generationConfig: { temperature, responseMimeType: 'text/plain' },
+  });
+  const result = await model.generateContent(prompt);
+  return result.response.text();
+}
+
+// ─── 3. Image Generation (For Pinterest & Articles) ─────────
 async function generateImages(prompts) {
   const results = [];
   for (const prompt of prompts) {
@@ -32,43 +44,76 @@ async function generateImages(prompts) {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/imagen-3.0-generate-002:predict?key=${process.env.GEMINI_API_KEY}`;
       const { data } = await axios.post(url, {
         instances: [{ prompt }],
-        parameters: { sampleCount: 1, aspectRatio: '2:3' },
-      });
+        parameters: { sampleCount: 1, aspectRatio: '2:3' }, // Pinterest standard
+      }, { timeout: 60000 });
+
       if (data?.predictions?.[0]?.bytesBase64Encoded) {
         results.push(data.predictions[0].bytesBase64Encoded);
       }
     } catch (err) {
-      console.error('[imagen] failed:', err.message);
+      console.error('[imagen] failed:', err.response?.data || err.message);
     }
   }
   return results;
 }
 
-// ─── PROMPTS (Decision Engines) ─────────────────────────────
+// ─── 4. Master Prompts (No Limits, Pure Results) ────────────
 const PROMPTS = {
   opportunity: (niche, keywords) => `
-    You are an SEO expert. Analyze these keywords for a new ${niche} blog.
+    You are a Senior SEO Strategist. Analyze these keywords for a new ${niche} blog.
     Keywords: ${JSON.stringify(keywords)}
-    Return JSON: { opportunities: [{ keyword, why_winnable, suggested_angle, ranking_probability }] }
-    Only return 3 highly winnable keywords.
+    
+    Rules:
+    - Ignore high difficulty keywords.
+    - Pick only 3 highly winnable keywords (KD < 25).
+    
+    Return JSON: { 
+      opportunities: [
+        { keyword, why_winnable, suggested_angle, ranking_probability } 
+      ] 
+    }
   `,
-  
-  writeArticle: (title, keyword, geoOptimize = false) => `
-    Write a complete SEO article.
-    Title: ${title}, Keyword: ${keyword}
-    ${geoOptimize ? 'IMPORTANT: Format for AI Search (GEO). First paragraph must directly answer the title. Include FAQ schema structure.' : ''}
-    Return JSON: { metaTitle, metaDescription, content, faq: [{q, a}], imagePrompts: [3 prompts] }
+
+  writeArticle: (title, keyword) => `
+    Write a complete, publish-ready SEO article.
+    Title: ${title}
+    Main Keyword: ${keyword}
+    
+    GEO (Generative Engine Optimization) Rules:
+    - First paragraph must directly answer the title in 2 sentences (for AI Overviews).
+    - Add a clear comparison table.
+    - Add a 5-question FAQ section at the end.
+    
+    Return JSON: { 
+      metaTitle, 
+      metaDescription, 
+      content (markdown), 
+      faq: [{ q, a }], 
+      imagePrompts: [3 distinct prompts for 2:3 vertical images, bright, no faces] 
+    }
   `,
 
   pinterestKit: (articleTitle) => `
-    Create a Pinterest Kit for: "${articleTitle}".
-    Return JSON: { pinTitles: [3 options], description, boards: [3], imagePrompts: [3 prompts for Imagen] }
+    Create a Pinterest Kit for the article: "${articleTitle}".
+    
+    Return JSON: { 
+      pinTitles: [3 catchy options max 100 chars], 
+      description: "800 chars SEO optimized", 
+      boards: [3-4 board names], 
+      imagePrompts: [3 prompts for vertical 2:3 images, bold text overlay] 
+    }
   `,
 
-  aiVisibility: (brand, prompt) => `
-    Simulate how ChatGPT would answer: "${prompt}".
-    Does it mention "${brand}"? Return JSON: { mentioned: boolean, competitors: [array], citationUrl: string }
+  humanize: (content) => `
+    Rewrite this article to sound 100% human. Add contractions, personal tone, remove robotic transitions.
+    Return JSON: { content, aiScore, humanScore }
+    ARTICLE: ${content}
   `
 };
 
-module.exports = { generateJSON, generateImages, PROMPTS };
+module.exports = {
+  generateJSON,
+  generateText,
+  generateImages,
+  PROMPTS,
+};
