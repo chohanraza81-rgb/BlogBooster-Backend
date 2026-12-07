@@ -1,188 +1,224 @@
--- ══════════════════════════════════════════════════════════════
--- Phase A: Auto Worker System Schema
--- Run in Supabase SQL Editor
--- Safe to re-run (idempotent)
--- ══════════════════════════════════════════════════════════════
+// ============================================================
+// BlogBooster — Central Configuration
+// All 18 features configured here
+// ============================================================
+module.exports = {
+  // ══════════════════════════════════════════════════════════
+  // PLANS
+  // ══════════════════════════════════════════════════════════
+  FREE_CREDIT_LIMIT: 3,
 
--- ─── 1. OPPORTUNITIES (Opportunity Engine output) ─────────
-create table if not exists public.opportunities (
-  id uuid primary key default gen_random_uuid(),
-  user_id uuid not null references public.profiles(id) on delete cascade,
-  project_id uuid references public.projects(id) on delete cascade,
-  keyword text not null,
-  search_volume int default 0,
-  keyword_difficulty numeric(5,2) default 0,
-  cpc numeric(8,2) default 0,
-  intent text,                                 -- informational | commercial | transactional | navigational
-  serp_insight jsonb default '{}'::jsonb,      -- top 3 results analysis
-  why_winnable text,                           -- AI-generated reasoning
-  suggested_angle text,                        -- content format/angle
-  ranking_probability text,                    -- high | medium | low
-  status text default 'pending'
-    check (status in ('pending','approved','rejected','used','expired')),
-  expires_at timestamptz default (now() + interval '7 days'),
-  created_at timestamptz default now()
-);
+  FREE_TOOLS_BLOCKED: [
+    'competitor_spy',
+    'chat_mentor',
+    'humanize',
+    'opportunity_engine',
+    'backlink_finder',
+    'ai_visibility',
+    'geo_optimizer',
+  ],
 
-create index if not exists idx_opportunities_user_status
-  on public.opportunities(user_id, status, created_at desc);
+  PLAN_LIMITS: {
+    free: {
+      max_projects: 1,
+      max_articles_per_month: 3,
+      max_pinterest_per_month: 1,
+      max_backlinks_per_week: 0,
+      max_ai_visibility_scans: 0,
+      can_humanize: false,
+      can_use_competitor: false,
+      can_use_chat: false,
+      can_use_workers: false,
+      image_model: null,
+    },
+    pro: {
+      max_projects: 5,
+      max_articles_per_month: 20,
+      max_pinterest_per_month: 15,
+      max_backlinks_per_week: 3,
+      max_ai_visibility_scans: 10,
+      can_humanize: true,
+      can_use_competitor: true,
+      can_use_chat: true,
+      can_use_workers: true,
+      image_model: 'fast',
+    },
+    premium: {
+      max_projects: 10,
+      max_articles_per_month: 50,
+      max_pinterest_per_month: 30,
+      max_backlinks_per_week: 5,
+      max_ai_visibility_scans: 50,
+      can_humanize: true,
+      can_use_competitor: true,
+      can_use_chat: true,
+      can_use_workers: true,
+      image_model: 'standard',
+    },
+  },
 
-alter table public.opportunities enable row level security;
-drop policy if exists "opportunities_owner" on public.opportunities;
-create policy "opportunities_owner" on public.opportunities
-  for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
+  // ══════════════════════════════════════════════════════════
+  // CREDIT COSTS (Free users only)
+  // ══════════════════════════════════════════════════════════
+  CREDIT_COSTS: {
+    find_keywords:       1,
+    monetization_plan:   1,
+    repurpose_ideas:     1,
+    chat_mentor:         1,
+    adsense_scan:        2,
+    humanize:            2,
+    write_article:       3,
+    pinterest_kit:       3,
+    competitor_spy:      5,
+    ai_visibility:       3,
+    geo_optimizer:       2,
+    backlink_finder:     3,
+  },
 
--- ─── 2. BACKLINK_OPPORTUNITIES ─────────────────────────────
-create table if not exists public.backlink_opportunities (
-  id uuid primary key default gen_random_uuid(),
-  user_id uuid not null references public.profiles(id) on delete cascade,
-  project_id uuid references public.projects(id) on delete cascade,
-  opportunity_type text not null
-    check (opportunity_type in ('competitor_gap','broken_link','guest_post','resource_page')),
-  target_url text not null,                    -- page where backlink can go
-  target_domain text not null,
-  target_da int default 0,                     -- domain authority
-  context text,                                -- what the page is about
-  outreach_subject text,
-  outreach_body text,                          -- AI-generated email
-  status text default 'pending'
-    check (status in ('pending','sent','replied','won','lost','rejected')),
-  sent_at timestamptz,
-  replied_at timestamptz,
-  notes text,
-  created_at timestamptz default now()
-);
+  // ══════════════════════════════════════════════════════════
+  // LAYER 1: Rate limits (silent per-user)
+  // ══════════════════════════════════════════════════════════
+  RATE_LIMITS: {
+    write_article:      { hour: 10, day: 30,   minute: 2 },
+    humanize:           { hour: 15, day: 40,   minute: 3 },
+    find_keywords:      { hour: 30, day: 100,  minute: 5 },
+    competitor_spy:     { hour: 3,  day: 10,   minute: 1 },
+    adsense_scan:       { hour: 10, day: 30,   minute: 2 },
+    chat_mentor:        { hour: 60, day: 200,  minute: 10 },
+    roadmap:            { hour: 5,  day: 10,   minute: 1 },
+    repurpose_ideas:    { hour: 20, day: 50,   minute: 3 },
+    monetization_plan:  { hour: 5,  day: 15,   minute: 2 },
+    pinterest_kit:      { hour: 3,  day: 10,   minute: 1 },
+    backlink_finder:    { hour: 2,  day: 5,    minute: 1 },
+    ai_visibility:      { hour: 5,  day: 20,   minute: 2 },
+    geo_optimizer:      { hour: 5,  day: 20,   minute: 2 },
+  },
 
-create index if not exists idx_backlinks_user_status
-  on public.backlink_opportunities(user_id, status, created_at desc);
+  // ══════════════════════════════════════════════════════════
+  // LAYER 2: Cache TTL (seconds)
+  // ══════════════════════════════════════════════════════════
+  CACHE_TTL: {
+    keywords:      30 * 24 * 60 * 60,
+    competitor:     7 * 24 * 60 * 60,
+    adsense:        1 * 24 * 60 * 60,
+    roadmap:      365 * 24 * 60 * 60,
+    monetization:  30 * 24 * 60 * 60,
+    pinterest:      7 * 24 * 60 * 60,
+    opportunities:  6 * 60 * 60,
+    backlinks:     24 * 60 * 60,
+    ai_visibility:  6 * 60 * 60,
+    geo:            7 * 24 * 60 * 60,
+  },
 
-alter table public.backlink_opportunities enable row level security;
-drop policy if exists "backlinks_owner" on public.backlink_opportunities;
-create policy "backlinks_owner" on public.backlink_opportunities
-  for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
+  // ══════════════════════════════════════════════════════════
+  // LAYER 3: Hybrid AI model routing
+  // ══════════════════════════════════════════════════════════
+  MODEL_ROUTING: {
+    write_article:      'flash',
+    humanize:           'flash',
+    chat_mentor:        'flash',
+    find_keywords:      'flash',
+    repurpose_ideas:    'flash',
+    adsense_scan:       'flash',
+    competitor_spy:     'pro',
+    roadmap:            'pro',
+    monetization_plan:  'pro',
+    pinterest_kit:      'pro',
+    opportunity_engine: 'pro',
+    backlink_finder:    'pro',
+    outreach_email:     'pro',
+    ai_visibility:      'pro',
+    geo_optimizer:      'pro',
+  },
 
--- ─── 3. CONTENT_QUEUE (jobs in pipeline) ───────────────────
-create table if not exists public.content_queue (
-  id uuid primary key default gen_random_uuid(),
-  user_id uuid not null references public.profiles(id) on delete cascade,
-  project_id uuid references public.projects(id) on delete cascade,
-  job_type text not null
-    check (job_type in ('article','pinterest','backlink_outreach','adsense_scan','opportunity')),
-  input jsonb not null default '{}'::jsonb,
-  output_id uuid,                              -- FK to the created resource (article_id, etc.)
-  status text default 'queued'
-    check (status in ('queued','running','completed','failed')),
-  error text,
-  scheduled_for timestamptz default now(),
-  started_at timestamptz,
-  completed_at timestamptz,
-  created_at timestamptz default now()
-);
+  COST_PER_CALL: {
+    write_article:      { flash: 0.003,  pro: 0.05 },
+    humanize:           { flash: 0.002,  pro: 0.03 },
+    chat_mentor:        { flash: 0.001,  pro: 0.01 },
+    find_keywords:      { flash: 0.0001, pro: 0.001 },
+    competitor_spy:     { flash: 0.01,   pro: 0.08 },
+    adsense_scan:       { flash: 0.001,  pro: 0.005 },
+    roadmap:            { flash: 0.01,   pro: 0.10 },
+    repurpose_ideas:    { flash: 0.002,  pro: 0.02 },
+    monetization_plan:  { flash: 0.01,   pro: 0.05 },
+    pinterest_kit:      { flash: 0.10,   pro: 0.12 },
+    opportunity_engine: { flash: 0.08,   pro: 0.15 },
+    backlink_finder:    { flash: 0.10,   pro: 0.15 },
+    outreach_email:     { flash: 0.01,   pro: 0.02 },
+    ai_visibility:      { flash: 0.05,   pro: 0.10 },
+    geo_optimizer:      { flash: 0.02,   pro: 0.05 },
+  },
 
-create index if not exists idx_queue_status_scheduled
-  on public.content_queue(status, scheduled_for);
-create index if not exists idx_queue_user
-  on public.content_queue(user_id, created_at desc);
+  // ══════════════════════════════════════════════════════════
+  // LAYER 4: Circuit breaker
+  // ══════════════════════════════════════════════════════════
+  USER_MONTHLY_COST_CAP: parseFloat(process.env.USER_MONTHLY_COST_CAP || '12'),
+  CIRCUIT_BREAKER_DELAY_MS: 12000,
 
-alter table public.content_queue enable row level security;
-drop policy if exists "queue_owner" on public.content_queue;
-create policy "queue_owner" on public.content_queue
-  for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
+  // ══════════════════════════════════════════════════════════
+  // PINTEREST
+  // ══════════════════════════════════════════════════════════
+  PINTEREST: {
+    CREDIT_COST: 3,
+    IMAGES_PER_KIT: 3,
+    IMAGE_ASPECT_RATIO: '2:3',
+    IMAGE_MODEL: 'imagen-3.0-generate-002',
+    COST_PER_IMAGE: 0.03,
+    STORAGE_BUCKET: 'pinterest-images',
+    MAX_TITLE_LENGTH: 100,
+    MAX_DESCRIPTION_LENGTH: 800,
+  },
 
--- ─── 4. GSC_CONNECTIONS (Google Search Console) ────────────
-create table if not exists public.gsc_connections (
-  id uuid primary key default gen_random_uuid(),
-  user_id uuid not null references public.profiles(id) on delete cascade,
-  project_id uuid references public.projects(id) on delete cascade,
-  site_url text not null,
-  access_token text,
-  refresh_token text,
-  token_expires_at timestamptz,
-  last_synced_at timestamptz,
-  sync_status text default 'active'
-    check (sync_status in ('active','expired','revoked')),
-  created_at timestamptz default now(),
-  unique(user_id, site_url)
-);
+  // ══════════════════════════════════════════════════════════
+  // AUTO WORKERS
+  // ══════════════════════════════════════════════════════════
+  WORKERS: {
+    OPPORTUNITIES_PER_DAY: 3,
+    ARTICLES_PER_DAY: 3,
+    PINTEREST_PER_ARTICLE: 3,
+    BACKLINK_OPPS_PER_WEEK: 3,
+    AI_VISIBILITY_PROMPTS: 10,
+    MAX_DAILY_COST_PER_USER: 0.50,
+    JOB_POLL_INTERVAL_MS: 60 * 1000,
+    WORKER_CONCURRENCY: 3,
+    OPPORTUNITY_MIN_VOLUME: 100,
+    OPPORTUNITY_MAX_VOLUME: 1000,
+    OPPORTUNITY_MAX_DIFFICULTY: 25,
+    OPPORTUNITY_EXPIRY_DAYS: 7,
+    ENABLE_OPPORTUNITY_ENGINE: true,
+    ENABLE_CONTENT_ENGINE: true,
+    ENABLE_DISTRIBUTION_ENGINE: true,
+    ENABLE_BACKLINK_ENGINE: true,
+    ENABLE_AI_VISIBILITY_ENGINE: true,
+  },
 
-alter table public.gsc_connections enable row level security;
-drop policy if exists "gsc_owner" on public.gsc_connections;
-create policy "gsc_owner" on public.gsc_connections
-  for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
+  // ══════════════════════════════════════════════════════════
+  // AI VISIBILITY (Feature 17)
+  // ══════════════════════════════════════════════════════════
+  AI_VISIBILITY: {
+    PLATFORMS: ['chatgpt', 'perplexity', 'google_ai_overview'],
+    SCAN_COST_PER_PROMPT: 0.001,
+    CACHE_TTL: 6 * 60 * 60,
+    MAX_PROMPTS_PER_SCAN: 10,
+    TRACKING_PERIOD_DAYS: 30,
+  },
 
--- ─── 5. GSC_PERFORMANCE (daily metrics) ────────────────────
-create table if not exists public.gsc_performance (
-  id uuid primary key default gen_random_uuid(),
-  user_id uuid not null references public.profiles(id) on delete cascade,
-  connection_id uuid references public.gsc_connections(id) on delete cascade,
-  page_url text not null,
-  query text,
-  clicks int default 0,
-  impressions int default 0,
-  ctr numeric(5,2) default 0,
-  position numeric(5,2) default 0,
-  date date not null,
-  created_at timestamptz default now()
-);
+  // ══════════════════════════════════════════════════════════
+  // GEO OPTIMIZER (Feature 18)
+  // ══════════════════════════════════════════════════════════
+  GEO: {
+    MIN_WORD_COUNT: 1500,
+    TARGET_GEO_SCORE: 80,
+    CACHE_TTL: 7 * 24 * 60 * 60,
+    SCHEMA_TYPES: ['FAQPage', 'HowTo', 'Article', 'Product'],
+    REQUIRE_ANSWER_FIRST: true,
+    REQUIRE_CITATIONS: true,
+    GENERATE_LLMS_TXT: true,
+  },
 
-create index if not exists idx_gsc_perf_user_date
-  on public.gsc_performance(user_id, date desc);
-create index if not exists idx_gsc_perf_page
-  on public.gsc_performance(user_id, page_url, date desc);
-
-alter table public.gsc_performance enable row level security;
-drop policy if exists "gsc_perf_owner" on public.gsc_performance;
-create policy "gsc_perf_owner" on public.gsc_performance
-  for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
-
--- ─── 6. NOTIFICATIONS ──────────────────────────────────────
-create table if not exists public.notifications (
-  id uuid primary key default gen_random_uuid(),
-  user_id uuid not null references public.profiles(id) on delete cascade,
-  type text not null,                          -- opportunity_ready | article_ready | backlink_ready | milestone | alert
-  title text not null,
-  message text,
-  action_url text,
-  is_read boolean default false,
-  created_at timestamptz default now()
-);
-
-create index if not exists idx_notif_user_unread
-  on public.notifications(user_id, is_read, created_at desc);
-
-alter table public.notifications enable row level security;
-drop policy if exists "notif_owner" on public.notifications;
-create policy "notif_owner" on public.notifications
-  for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
-
--- ─── 7. Export settings (WordPress) ────────────────────────
-create table if not exists public.export_settings (
-  id uuid primary key default gen_random_uuid(),
-  user_id uuid not null references public.profiles(id) on delete cascade,
-  platform text not null check (platform in ('wordpress','ghost','hashnode','custom')),
-  site_url text,
-  username text,
-  app_password text,       -- encrypted in production
-  default_status text default 'draft' check (default_status in ('draft','publish','pending')),
-  default_author int,
-  is_active boolean default true,
-  created_at timestamptz default now(),
-  updated_at timestamptz default now(),
-  unique(user_id, platform)
-);
-
-alter table public.export_settings enable row level security;
-drop policy if exists "export_owner" on public.export_settings;
-create policy "export_owner" on public.export_settings
-  for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
-
--- ─── 8. Verify ─────────────────────────────────────────────
-select 'phase A tables' as check,
-  count(*) as created
-from information_schema.tables
-where table_schema='public'
-  and table_name in (
-    'opportunities','backlink_opportunities','content_queue',
-    'gsc_connections','gsc_performance','notifications','export_settings'
-  );
--- Expected: 7
+  // ══════════════════════════════════════════════════════════
+  // RETENTION
+  // ══════════════════════════════════════════════════════════
+  WEEKLY_EMAIL_DAY: 1,
+  CHURN_RISK_DAYS: 7,
+};
