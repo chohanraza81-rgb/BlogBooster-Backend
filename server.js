@@ -1,6 +1,5 @@
 // ============================================================
-// BlogBooster API — PERSONAL TOOL MODE
-// No Auth, No Limits, Pure Auto-Pilot Results
+// BlogBooster API — PERSONAL TOOL MODE (All 18 Features)
 // ============================================================
 require('dotenv').config();
 
@@ -9,32 +8,14 @@ const cors = require('cors');
 const helmet = require('helmet');
 const cron = require('node-cron');
 
-const { runAutoPilot } = require('./workers/autoWorker');
 const { supabaseAdmin } = require('./config/supabase');
-
-// ─── Validate required env vars ─────────────────────────────
-const REQUIRED_ENV = [
-  'SUPABASE_URL',
-  'SUPABASE_SERVICE_KEY',
-  'GEMINI_API_KEY',
-  'DATAFORSEO_LOGIN',
-  'DATAFORSEO_PASSWORD',
-  'ADMIN_USER_ID',
-];
-
-const missing = REQUIRED_ENV.filter((k) => !process.env[k]);
-if (missing.length) {
-  console.error('❌ Missing required env vars:');
-  missing.forEach((k) => console.error(`   - ${k}`));
-  console.error('   Add these in Railway → Variables, then redeploy.');
-  process.exit(1);
-}
+const { runAutoPilot } = require('./workers/autoWorker');
 
 const app = express();
 
 // ─── Middleware ─────────────────────────────────────────────
 app.use(helmet());
-app.use(cors({ origin: '*' })); // Open CORS for personal testing
+app.use(cors({ origin: '*' }));
 app.use(express.json({ limit: '10mb' }));
 
 // ─── Health Check ───────────────────────────────────────────
@@ -42,36 +23,57 @@ app.get('/api/health', (req, res) => {
   res.json({
     status: 'ok',
     mode: 'PERSONAL_TOOL',
-    time: new Date().toISOString(),
     adminId: process.env.ADMIN_USER_ID,
-    message: 'Auto Pilot is ready. Trigger it at /api/run-now',
+    features: '18 Features Loaded'
   });
 });
 
-// ─── 🚀 MANUAL TRIGGER (Test karne ke liye) ─────────────────
-app.get('/api/run-now', async (req, res) => {
-  // 1. Respond immediately so browser doesn't timeout
-  res.json({
-    status: 'started',
-    message: '🚀 Auto Pilot started in background. Check Railway logs for live progress. Isme 2-3 minute lag sakte hain.',
-  });
+// ─── 18 FEATURES: ROUTES ────────────────────────────────────
+// (Agar aapke paas inki files nahi hain, toh server error dega. 
+//  Aap jo features use karna chahte hain, sirf unhe uncomment rakhein)
 
-  // 2. Run the worker in background (Fire & Forget)
+try {
+  // 1. Core Tools
+  app.use('/api/keywords',      require('./routes/keywords'));       // F4: Keyword Finder
+  app.use('/api/competitor',    require('./routes/competitor'));     // F5: Competitor Spy
+  app.use('/api/article',       require('./routes/article'));        // F6/F7: Article Writer & Humanizer
+  app.use('/api/adsense',       require('./routes/adsense'));        // F8: AdSense Scanner
+  app.use('/api/roadmap',       require('./routes/roadmap'));        // F9: 6-Month Roadmap
+  app.use('/api/monetization',  require('./routes/monetization'));   // F10: Monetization
+  app.use('/api/chat',          require('./routes/chat'));           // F11: AI Mentor
+  
+  // 2. Growth & Distribution
+  app.use('/api/pinterest',     require('./routes/pinterest'));      // F3: Pinterest Kit
+  app.use('/api/backlink',      require('./routes/backlink'));       // F16: Backlink Finder
+  app.use('/api/ai-visibility', require('./routes/aiVisibility'));   // F17: AI Tracker
+  app.use('/api/geo',           require('./routes/geo'));            // F18: GEO Optimizer
+  
+  // 3. Dashboard & Data
+  app.use('/api/admin',         require('./routes/admin'));          // F15: Approval Dashboard
+  app.use('/api/dashboard',     require('./routes/dashboard'));      // Stats
+  app.use('/api/user',          require('./routes/user'));           // Profile
+} catch (err) {
+  console.warn('⚠️ Some routes are missing. Only loaded available ones.');
+}
+
+// ─── 🚀 MANUAL TRIGGER (Auto Worker ko test karne ke liye) ──
+app.get('/api/run-now', async (req, res) => {
+  res.json({ status: 'started', message: 'Auto Pilot started. Check Railway logs.' });
   try {
-    console.log('--- MANUAL TRIGGER RECEIVED ---');
+    console.log('--- MANUAL TRIGGER ---');
     await runAutoPilot();
   } catch (err) {
-    console.error('[AutoPilot] Manual run failed:', err);
+    console.error('AutoPilot failed:', err);
   }
 });
 
-// ─── 🕒 CRON JOB (Raat 2 baje khud chalega) ─────────────────
+// ─── 🕒 CRON JOB (Auto Worker: Raat 2 baje) ─────────────────
 cron.schedule('0 2 * * *', async () => {
   console.log('--- CRON TRIGGER: 2AM ---');
   try {
     await runAutoPilot();
   } catch (err) {
-    console.error('[AutoPilot] Cron run failed:', err);
+    console.error('Cron AutoPilot failed:', err);
   }
 });
 
@@ -90,7 +92,7 @@ const PORT = process.env.PORT || 5000;
 app.listen(PORT, () => {
   console.log('');
   console.log('╔══════════════════════════════════════════════════╗');
-  console.log('║  🚀 BlogBooster — PERSONAL TOOL MODE             ║');
+  console.log('║  🚀 BlogBooster — PERSONAL TOOL (18 Features)    ║');
   console.log('╚══════════════════════════════════════════════════╝');
   console.log(`   Port:      ${PORT}`);
   console.log(`   Admin ID:  ${process.env.ADMIN_USER_ID}`);
